@@ -1,52 +1,99 @@
-import torch
-import torch.nn as nn
-import torch.optim as optim
-from torchvision import datasets, transforms
+"""
+Train a simple Iris flower classifier using scikit-learn
+and push it to Hugging Face Hub.
+"""
+import argparse
+import json
 import os
+import pickle
+from pathlib import Path
 
-# 1. 定义一个超简单的卷积网络
-class SimpleCNN(nn.Module):
-    def __init__(self):
-        super(SimpleCNN, self).__init__()
-        self.conv1 = nn.Conv2d(1, 10, kernel_size=5)
-        self.conv2 = nn.Conv2d(10, 20, kernel_size=5)
-        self.fc = nn.Linear(320, 10)
+import numpy as np
+from sklearn.datasets import load_iris
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.metrics import accuracy_score, classification_report
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import StandardScaler
 
-    def forward(self, x):
-        x = torch.relu(torch.max_pool2d(self.conv1(x), 2))
-        x = torch.relu(torch.max_pool2d(self.conv2(x), 2))
-        x = x.view(-1, 320)
-        return self.fc(x)
+def train(output_dir: str = "model_output", n_estimators: int = 100, test_size: float = 0.2):
+    output_path = Path(output_dir)
+    output_path.mkdir(parents=True, exist_ok=True)
 
-def train():
-    # 2. 数据准备 (使用极简 MNIST)
-    transform = transforms.Compose([transforms.ToTensor(), transforms.Normalize((0.1307,), (0.3081,))])
-    train_loader = torch.utils.data.DataLoader(
-        datasets.MNIST('data', train=True, download=True, transform=transform),
-        batch_size=64, shuffle=True
+    # 1. Load data
+    print("Loading Iris dataset...")
+    iris = load_iris()
+    X, y = iris.data, iris.target
+    class_names = list(iris.target_names)
+
+    X_train, X_test, y_train, y_test = train_test_split(
+        X, y, test_size=test_size, random_state=42, stratify=y
     )
 
-    model = SimpleCNN()
-    optimizer = optim.SGD(model.parameters(), lr=0.01, momentum=0.5)
-    criterion = nn.CrossEntropyLoss()
+    # 2. Pre-process
+    scaler = StandardScaler()
+    X_train = scaler.fit_transform(X_train)
+    X_test = scaler.transform(X_test)
 
-    # 3. 极速训练（仅运行 1 个 epoch 用于演示）
-    model.train()
-    for batch_idx, (data, target) in enumerate(train_loader):
-        optimizer.zero_grad()
-        output = model(data)
-        loss = criterion(output, target)
-        loss.backward()
-        optimizer.step()
-        if batch_idx % 100 == 0:
-            print(f'Train Batch: {batch_idx} Loss: {loss.item():.6f}')
-        if batch_idx > 500: break # 提前停止
+    # 3. Train model
+    print(f"Training RandomForest with {n_estimators} estimators...")
+    model = RandomForestClassifier(n_estimators=n_estimators, random_state=42)
+    model.fit(X_train, y_train)
 
-    # 4. 保存模型文件
-    os.makedirs("models", exist_ok=True)
-    model_path = "models/mnist_model.pth"
-    torch.save(model.state_dict(), model_path)
-    print(f"Model saved to {model_path}")
+    # 4. Evaluate
+    y_pred = model.predict(X_test)
+    accuracy = accuracy_score(y_test, y_pred)
+    report = classification_report(y_test, y_pred, target_names=class_names, output_dict=True)
+    print(f"Test accuracy: {accuracy:.4f}")
+
+    # 5. Save artefacts
+    with open(output_path / "model.pkl", "wb") as f:
+        pickle.dump(model, f)
+    with open(output_path / "scaler.pkl", "wb") as f:
+        pickle.dump(scaler, f)
+    metrics = {"accuracy": accuracy, "classification_report": report}
+    with open(output_path / "metrics.json", "w") as f:
+        json.dump(metrics, f, indent=2)
+
+    # 6. Generate README.md (model card)
+    readme = f"""# Iris Classifier (Random Forest)
+Trained on the Iris dataset using scikit-learn.
+
+- Test accuracy: {accuracy:.4f}
+- n_estimators: {n_estimators}
+- test_size: {test_size}
+"""
+    with open(output_path / "README.md", "w") as f:
+        f.write(readme)
+
+    return output_path
+
+def push_to_hub(output_dir: str, repo_id: str):
+    from huggingface_hub import HfApi, login
+    login(token=os.environ["HF_TOKEN"])
+    api = HfApi()
+    api.upload_folder(
+        folder_path=output_dir,
+        repo_id=repo_id,
+        repo_type="model",
+    )
+    print(f"Pushed to https://huggingface.co/{repo_id}")
 
 if __name__ == "__main__":
-    train()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--output-dir", default="model_output")
+    parser.add_argument("--n-estimators", type=int, default=100)
+    parser.add_argument("--test-size", type=float, default=0.2)
+    parser.add_argument("--push-to-hub", action="store_true")
+    parser.add_argument("--repo-id", type=str)
+    args = parser.parse_args()
+
+    output_path = train(
+        output_dir=args.output_dir,
+        n_estimators=args.n_estimators,
+        test_size=args.test_size
+    )
+
+    if args.push_to_hub:
+        if not args.repo_id:
+            raise ValueError("--repo-id is required when using --push-to-hub")
+        push_to_hub(args.output_dir, args.repo_id)
