@@ -3,7 +3,7 @@ name: Train and Deploy Model to Huggingface
 on:
   push:
     branches:
-      - main  # 当你向 main 分支推送代码时触发
+      - main  
 
 jobs:
   train-and-publish:
@@ -26,19 +26,16 @@ jobs:
 
     - name: Publish to Huggingface Hub
       env:
-        HF_TOKEN: ${{ secrets.HF_TOKEN }}  # 需要在 GitHub Secrets 中配置
+        HF_TOKEN: ${{ secrets.HF_TOKEN }}  
       run: |
         python -c "
         from huggingface_hub import HfApi, login
         import os
         
-        # 你的 Huggingface 用户名和仓库名 (请根据实际情况在线修改)
         repo_id = os.getenv('HF_REPO_ID', 'Giftia-0/MNIST')
         
-        # 登录 (使用 GitHub Secret 中的 Token)
         login(token='${{ secrets.HF_TOKEN }}')
         
-        # 上传生成的模型文件
         api = HfApi()
         api.upload_folder(
             folder_path='models',
